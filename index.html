@@ -21,6 +21,9 @@ button{padding:11px 20px;border:0;border-radius:6px;background:var(--ink);color:
 #veredicto{font:700 1.3rem Georgia,serif;color:var(--c)}
 a{color:inherit;margin-right:14px}
 label{display:block;margin:8px 0}
+input[type=number],textarea{padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:inherit}
+input[type=number]{width:90px}textarea{width:100%;box-sizing:border-box}
+.item{border-top:1px solid var(--line);padding:8px 0}.item button{padding:4px 10px;font-size:.85rem}
 </style>
 </head>
 <body>
@@ -41,6 +44,28 @@ label{display:block;margin:8px 0}
 <label><input type="checkbox"> El gráfico viene haciendo máximos y mínimos crecientes</label>
 <label><input type="checkbox"> Puedo explicar en una frase por qué alguien la compraría</label>
 <label><input type="checkbox"> Escribí por qué compro y qué me haría vender</label>
+<h2>Impacto al salir</h2>
+<label>Valor de la posición a vender (US$) <input type="number" id="pos" min="0"></label>
+<p id="impacto">Analizá una moneda y poné un monto.</p>
+
+<h2>Plan de toma de ganancias</h2>
+<label>Inversión (US$) <input type="number" id="inv" min="0"></label>
+<div id="niveles"></div>
+<p id="plan"></p>
+
+<h2>Diario</h2>
+<label>Por qué compro<textarea id="porque" rows="2"></textarea></label>
+<label>Qué me haría vender<textarea id="salida" rows="2"></textarea></label>
+<button type="button" id="anotar">Guardar en el diario</button>
+<p id="avisoD"></p>
+<div id="diario"></div>
+
+<h2>Seguimiento</h2>
+<button type="button" id="seguir">Seguir esta moneda</button>
+<button type="button" id="refrescar">Actualizar datos</button>
+<p id="avisoS"></p>
+<div id="lista"></div>
+
 <p>Esto es un filtro de señales de riesgo, no asesoramiento financiero. Que pase todo no significa que sea segura: en memecoins podés perder todo.</p>
 </main>
 <script>
@@ -58,7 +83,7 @@ $("f").addEventListener("submit", async ev => {
   ev.preventDefault();
   const mio = ++turno;
   const ca = $("ca").value.trim(), out = $("out");
-  out.replaceChildren(); $("links").replaceChildren();
+  out.replaceChildren(); $("links").replaceChildren(); actual=null; impacto();
   document.querySelectorAll("input[type=checkbox]").forEach(c=>c.checked=false);
   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(ca)){out.append(el("p","Esa no parece una dirección de Solana. Copiá el contrato completo."));return}
   out.append(el("p","Consultando…"));
@@ -124,10 +149,95 @@ $("f").addEventListener("submit", async ev => {
   if(main) out.append(el("p","Mcap "+usd(mc)+". Liquidez "+usd(main.liquidity?.usd)+". Volumen 24 h "+usd(vol)+". Holders: "+(r?.totalHolders?.toLocaleString("es-AR")||"sin dato")+"."));
   out.append(...filas);
 
+  const num = x => x==null ? "sin dato" : pct(x);
+  const edades = pairs.map(p=>p.pairCreatedAt).filter(Boolean);
+  const horas = edades.length ? (Date.now()-Math.min(...edades))/36e5 : null;
+  const tx = pairs.reduce((a,p)=>[a[0]+(p.txns?.h24?.buys||0),a[1]+(p.txns?.h24?.sells||0)],[0,0]);
+  const creador = r?.creatorBalance!=null && Number(t?.supply)>0 ? r.creatorBalance/t.supply*100 : null;
+  const top10 = holders.length ? holders.map(h=>h.pct).sort((a,b)=>b-a).slice(0,10).reduce((a,b)=>a+b,0) : null;
+  const redes = [...(main?.info?.websites||[]).map(()=>"web"), ...(main?.info?.socials||[]).map(x=>x.type||x.platform)];
+  out.append(el("h2","Datos informativos"),
+    el("p","Antigüedad: "+(horas==null?"sin dato":horas<48?Math.round(horas)+" horas":Math.round(horas/24)+" días")+"."),
+    el("p","Operaciones 24 h: "+(pairs.length?tx[0]+" compras y "+tx[1]+" ventas.":"sin dato.")),
+    el("p","Tenencia del creador: "+num(creador)+". Los 10 mayores: "+num(top10)+"."),
+    el("p","Redes declaradas: "+(redes.length?redes.join(", "):"ninguna en DexScreener")+"."));
+  actual = {ca, nombre: main ? main.baseToken.symbol : ca.slice(0,6), mc, liq: main?.liquidity?.usd ?? null, holders: r?.totalHolders ?? null};
+  impacto();
+
   [["Gráfico","https://dexscreener.com/solana/"],["Bubblemaps","https://app.bubblemaps.io/sol/token/"],["Solscan","https://solscan.io/token/"],["RugCheck","https://rugcheck.xyz/tokens/"],["Buscar en X","https://x.com/search?q="]].forEach(([n,u])=>{
     const a=el("a",n);a.href=u+ca;a.target="_blank";a.rel="noopener";$("links").append(a);
   });
 });
+
+let actual = null;
+const leer = k => { try{return JSON.parse(localStorage.getItem(k))||[]}catch{return []} };
+function guardar(k,v,aviso){
+  try{localStorage.setItem(k,JSON.stringify(v));return true}
+  catch{$(aviso).textContent="Este navegador no permite guardar. Abrí el archivo descargado en otro.";return false}
+}
+function impacto(){
+  const v=+$("pos").value, L=actual?.liq;
+  if(!(v>0) || !L){$("impacto").textContent = actual && !L ? "No hay dato de liquidez para esta moneda." : "Analizá una moneda y poné un monto.";return}
+  const perdida = v/(L/2+v);
+  $("impacto").textContent="Recibirías cerca de "+usd(v*(1-perdida))+": perdés "+pct(perdida*100)+" por impacto. Estimación simple, sin comisiones y con la liquidez de ahora.";
+}
+$("pos").addEventListener("input",impacto);
+
+const niveles=[[2,50],[5,25],[10,15]].map(([m,p])=>{
+  const l=el("label","Al llegar a "), a=el("input"), b=el("input");
+  a.type=b.type="number"; a.value=m; b.value=p; a.min=b.min=0;
+  l.append(a," x, vendo ",b," % de lo comprado");
+  $("niveles").append(l); a.oninput=b.oninput=plan; return [a,b];
+});
+function plan(){
+  const inv=+$("inv").value, total=niveles.reduce((s,[,b])=>s+ +b.value,0);
+  if(total>100){$("plan").textContent="Los porcentajes suman más de 100.";return}
+  if(!(inv>0)){$("plan").textContent="";return}
+  let cobrado=0;
+  const pasos=[...niveles].sort((x,y)=>x[0].value-y[0].value).map(([a,b])=>{cobrado+=inv*a.value*b.value/100;return "en "+a.value+"x llevás cobrados "+usd(cobrado)});
+  $("plan").textContent=pasos.join("; ")+". Te queda sin vender el "+pct(100-total)+". No incluye comisiones ni slippage.";
+}
+$("inv").addEventListener("input",plan);
+
+function pintar(k,cont,texto){
+  $(cont).replaceChildren(...leer(k).map((e,i)=>{
+    const d=el("div",null,"item"), x=el("button","Borrar");
+    x.type="button";
+    x.onclick=()=>{if(!confirm("¿Borrar "+e.nombre+"?"))return;const l=leer(k);l.splice(i,1);guardar(k,l);pintar(k,cont,texto)};
+    d.append(el("div",texto(e)),x); return d;
+  }));
+}
+const fecha = t => new Date(t).toLocaleString("es-AR");
+const tDiario = e => e.nombre+" ("+fecha(e.t)+", mcap "+usd(e.mc)+"). Compro porque: "+e.porque+". Vendo si: "+e.salida+".";
+const cambio = (a,b) => a>0 && b!=null ? " ("+(b>=a?"+":"")+pct((b/a-1)*100)+")" : "";
+const tSeg = e => e.nombre+", desde "+fecha(e.t)+". Mcap "+usd(e.hoy?.mc??e.mc)+cambio(e.mc,e.hoy?.mc)+". Liquidez "+usd(e.hoy?.liq??e.liq)+cambio(e.liq,e.hoy?.liq)+". Holders "+(e.hoy?.holders??e.holders??"sin dato")+cambio(e.holders,e.hoy?.holders)+(e.hoy?". Actualizado "+fecha(e.hoy.t):"")+".";
+
+$("anotar").onclick=()=>{
+  const porque=$("porque").value.trim(), salida=$("salida").value.trim();
+  if(!actual||!porque||!salida){$("avisoD").textContent="Analizá una moneda y completá los dos campos.";return}
+  if(guardar("diario",[{...actual,porque,salida,t:Date.now()},...leer("diario")],"avisoD")){
+    $("avisoD").textContent="Guardado.";$("porque").value=$("salida").value="";pintar("diario","diario",tDiario)}
+};
+$("seguir").onclick=()=>{
+  if(!actual){$("avisoS").textContent="Primero analizá una moneda.";return}
+  const l=leer("seg");
+  if(l.some(e=>e.ca===actual.ca)){$("avisoS").textContent="Ya la estás siguiendo.";return}
+  if(guardar("seg",[{...actual,t:Date.now()},...l],"avisoS")){$("avisoS").textContent="Agregada.";pintar("seg","lista",tSeg)}
+};
+$("refrescar").onclick=async()=>{
+  $("avisoS").textContent="Actualizando…";
+  let fallos=0; const nuevos={};
+  for(const e of leer("seg")){
+    const [d,r]=await Promise.allSettled([json("https://api.dexscreener.com/latest/dex/tokens/"+e.ca),json("https://api.rugcheck.xyz/v1/tokens/"+e.ca+"/report")]);
+    const m=(d.value?.pairs||[]).filter(p=>p.chainId==="solana"&&p.baseToken.address===e.ca).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+    if(!m){fallos++;continue}
+    nuevos[e.ca]={mc:m.marketCap??m.fdv??null,liq:m.liquidity?.usd??null,holders:r.value?.totalHolders??null,t:Date.now()};
+  }
+  if(guardar("seg",leer("seg").map(e=>nuevos[e.ca]?{...e,hoy:nuevos[e.ca]}:e),"avisoS"))
+    $("avisoS").textContent=fallos?"No se pudieron actualizar "+fallos+".":"Listo.";
+  pintar("seg","lista",tSeg);
+};
+pintar("diario","diario",tDiario); pintar("seg","lista",tSeg);
 </script>
 </body>
 </html>
