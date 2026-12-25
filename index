@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analizador de trincheras</title>
+<style>
+:root{--bg:#eef1ec;--card:#fff;--ink:#172019;--mut:#566158;--line:#cbd3ca;--ok:#17703f;--no:#b02a1c;--unk:#8a6100;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121813;--card:#1a221c;--ink:#e6ede6;--mut:#9aa89c;--line:#2f3b31;--ok:#5fd093;--no:#ff8576;--unk:#e5b54a;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 18px 60px}
+h1{font:700 2rem/1.1 Georgia,serif;margin:0 0 8px}
+h2{font:700 1.2rem Georgia,serif;margin:30px 0 8px}
+p{margin:6px 0;color:var(--mut)}
+form{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+input[type=text]{flex:1 1 260px;padding:11px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font-family:monospace}
+button{padding:11px 20px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-weight:600;cursor:pointer}
+.row{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c);border-radius:6px;padding:10px 14px;margin:8px 0}
+.row b{color:var(--c)}
+.ok{--c:var(--ok)}.no{--c:var(--no)}.unk{--c:var(--unk)}
+#veredicto{font:700 1.3rem Georgia,serif;color:var(--c)}
+a{color:inherit;margin-right:14px}
+label{display:block;margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Analizador de trincheras</h1>
+<p>Pegá el contrato de una moneda de Solana. Se revisa con las reglas del Manual de Trincheras.</p>
+<form id="f">
+<input type="text" id="ca" placeholder="Dirección del contrato" aria-label="Dirección del contrato">
+<button>Analizar</button>
+</form>
+<div id="out" aria-live="polite"></div>
+<h2>Lo que tenés que mirar vos</h2>
+<div id="links"></div>
+<label><input type="checkbox"> Las comisiones pagadas son proporcionales (más de 0,5 SOL con 15 K de mcap)</label>
+<label><input type="checkbox"> Bubblemaps no muestra grupos grandes de wallets conectadas</label>
+<label><input type="checkbox"> No hay varias wallets nuevas o fondeadas desde la misma fuente</label>
+<label><input type="checkbox"> El gráfico no es una escalera ni tiene velas idénticas</label>
+<label><input type="checkbox"> El gráfico viene haciendo máximos y mínimos crecientes</label>
+<label><input type="checkbox"> Puedo explicar en una frase por qué alguien la compraría</label>
+<label><input type="checkbox"> Escribí por qué compro y qué me haría vender</label>
+<p>Esto es un filtro de señales de riesgo, no asesoramiento financiero. Que pase todo no significa que sea segura: en memecoins podés perder todo.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, text, cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+const usd = n => n==null ? "sin dato" : "US$ " + Math.round(n).toLocaleString("es-AR");
+const pct = n => n.toLocaleString("es-AR",{maximumFractionDigits:2}) + "%";
+async function json(url){
+  const r = await fetch(url);
+  if(!r.ok) throw new Error(r.status);
+  return r.json();
+}
+let turno = 0;
+$("f").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const mio = ++turno;
+  const ca = $("ca").value.trim(), out = $("out");
+  out.replaceChildren(); $("links").replaceChildren();
+  document.querySelectorAll("input[type=checkbox]").forEach(c=>c.checked=false);
+  if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(ca)){out.append(el("p","Esa no parece una dirección de Solana. Copiá el contrato completo."));return}
+  out.append(el("p","Consultando…"));
+  const [d, rc] = await Promise.allSettled([
+    json("https://api.dexscreener.com/latest/dex/tokens/"+ca),
+    json("https://api.rugcheck.xyz/v1/tokens/"+ca+"/report")
+  ]);
+  if(mio!==turno) return;
+  out.replaceChildren();
+  const pairs = d.status==="fulfilled" ? (d.value.pairs||[]).filter(p=>p.chainId==="solana" && p.baseToken.address===ca) : [];
+  const r = rc.status==="fulfilled" ? rc.value : null;
+  if(d.status==="rejected") out.append(el("p","DexScreener no respondió. Probá de nuevo en un minuto."));
+  if(!r) out.append(el("p","RugCheck no respondió. Las reglas de seguridad quedan sin verificar."));
+  if(!pairs.length && !r){out.append(el("p","No hay datos para analizar este contrato."));return}
+
+  let malas=0, faltan=0;
+  const filas=[];
+  function regla(nombre, estado, detalle){
+    if(estado===false) malas++;
+    if(estado==null) faltan++;
+    const div=el("div",null,"row "+(estado===true?"ok":estado===false?"no":"unk"));
+    div.append(el("b",(estado===true?"Pasa: ":estado===false?"Falla: ":"Sin verificar: ")+nombre), el("div",detalle));
+    filas.push(div);
+  }
+
+  const main = [...pairs].sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+  const mc = main?.marketCap ?? main?.fdv ?? null;
+
+  const t = r?.token;
+  regla("mint authority desactivada", t ? !t.mintAuthority : null, "Si está activa, el creador puede emitir tokens nuevos.");
+  regla("freeze authority desactivada", t ? !t.freezeAuthority : null, "Si está activa, podrían impedirte vender (honeypot).");
+
+  const size = m => (m.lp?.baseUSD||0)+(m.lp?.quoteUSD||0);
+  const mk = [...(r?.markets||[])].sort((a,b)=>size(b)-size(a))[0];
+  const lock = mk?.lp?.lpLockedPct;
+  regla("liquidez bloqueada o quemada", lock==null ? null : lock>=95,
+    lock==null ? "No hay dato del pool. Puede seguir en la bonding curve." : "Bloqueado en el pool principal: "+pct(lock)+" (se exige 95%).");
+
+  const pools = new Set();
+  (r?.markets||[]).forEach(m=>[m.pubkey,m.liquidityA,m.liquidityB,m.liquidityAAccount,m.liquidityBAccount].forEach(x=>x&&pools.add(x)));
+  const known = r?.knownAccounts||{};
+  const holders = (r?.topHolders||[]).filter(h=>![h.address,h.owner].some(a=>pools.has(a)||["AMM","LOCKER"].includes(known[a]?.type)));
+  const top = holders.length ? Math.max(...holders.map(h=>h.pct)) : null;
+  regla("mayor holder hasta 3,5%", top==null ? null : top<=3.5,
+    top==null ? "No hay lista de holders." : "El mayor tiene "+pct(top)+" (excluyendo pools conocidos; confirmalo en Solscan).");
+
+  const nuevo = main && pairs.every(p=>p.pairCreatedAt && Date.now()-p.pairCreatedAt < 864e5);
+  const vol = pairs.reduce((s,p)=>s+(p.volume?.h24||0),0);
+  if(nuevo && mc) regla("volumen mayor que el mcap", vol>mc,
+    "Volumen "+usd(vol)+" contra mcap "+usd(mc)+"."+(vol<0.8*mc?" Menos del 80%: señal fuerte de bundle.":""));
+  else regla("volumen mayor que el mcap", null, "Solo se calcula con monedas de menos de 24 h, porque el dato de volumen es diario.");
+
+  const riesgos = r?.risks;
+  regla("sin alertas graves de RugCheck", riesgos ? !riesgos.some(x=>x.level==="danger") : null,
+    riesgos?.length ? riesgos.map(x=>x.name).join(", ") : riesgos ? "No reporta riesgos." : "Sin reporte.");
+
+  const v=el("div",null,"row "+(malas?"no":faltan?"unk":"ok"));
+  v.id="veredicto";
+  v.textContent = malas ? "Evitar: falla "+malas+(malas>1?" reglas":" regla")
+    : faltan ? "Incompleto: "+faltan+" sin verificar"
+    : "Pasa los filtros automáticos. Falta tu revisión.";
+  out.append(el("h2", main ? main.baseToken.name+" ("+main.baseToken.symbol+")" : "Resultado"), v);
+  if(main) out.append(el("p","Mcap "+usd(mc)+". Liquidez "+usd(main.liquidity?.usd)+". Volumen 24 h "+usd(vol)+". Holders: "+(r?.totalHolders?.toLocaleString("es-AR")||"sin dato")+"."));
+  out.append(...filas);
+
+  [["Gráfico","https://dexscreener.com/solana/"],["Bubblemaps","https://app.bubblemaps.io/sol/token/"],["Solscan","https://solscan.io/token/"],["RugCheck","https://rugcheck.xyz/tokens/"],["Buscar en X","https://x.com/search?q="]].forEach(([n,u])=>{
+    const a=el("a",n);a.href=u+ca;a.target="_blank";a.rel="noopener";$("links").append(a);
+  });
+});
+</script>
+</body>
+</html>
